@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>ALL – Weekly School Activity</title>
+<script src="https://cdn.jsdelivr.net/npm/d3@7"></script>
+<style>
+  :root{
+    --red:#D7301F;
+    --green:#1A9850;
+    --text:#111827;
+    --muted:#6b7280;
+    --header:#f5f7fb;
+    --sticky1: 150px; /* District */
+    --sticky2: 150px; /* Mandal   */
+    --sticky3: 260px; /* School   */
+    --sticky4: 80px;  /* Language */
+    --grid:#e5e7eb;
+  }
+  html,body{margin:0;background:#ffffff;color:var(--text);font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial;}
+  .wrap{padding:16px 16px 28px}
+  h1{margin:4px 0 14px;font-size:18px}
+  h2{margin:20px 0 8px;font-size:16px}
+  label{font-weight:600;margin-right:6px}
+  select{padding:6px 8px;border-radius:8px;border:1px solid #d1d5db;background:#fff;color:#111827}
+  .btn{padding:6px 10px;border:1px solid #d1d5db;border-radius:8px;background:#fff;color:#111827;cursor:pointer}
+  .btn + .btn{margin-left:10px}
+  .table-wrap{background:#fff;border-radius:10px;margin-top:6px;overflow:auto;border:1px solid var(--grid);box-shadow:0 1px 0 #f3f4f6 inset}
+  table{border-collapse:separate;border-spacing:0;table-layout:fixed;min-width:100%}
+  thead th{position:sticky;top:0;background:var(--header);color:#111827;z-index:3;font-weight:700;border-bottom:1px solid var(--grid);padding:6px}
+  /* rotate week headers (90° top->bottom) & narrow */
+  thead th.week-col{
+    writing-mode: vertical-rl;
+    transform: rotate(180deg); /* top -> bottom */
+    white-space:nowrap;
+    width:28px;min-width:28px;max-width:28px;
+    padding:2px 2px;
+    text-align:left;
+    font-size:11px;
+    border-left:1px solid var(--grid);
+    overflow:hidden;
+    text-overflow:ellipsis;
+  }
+  th,td{
+    padding:6px 8px;
+    border-right:1px solid var(--grid);
+    border-bottom:1px solid var(--grid);
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis
+  }
+  /* cell colors */
+  tbody td[data-v="1"]{background:var(--green);color:#fff;text-align:center;font-weight:700}
+  tbody td[data-v="0"]{background:var(--red);color:#fff;text-align:center;font-weight:700}
+  td.na{background:#fafbfc;color:#9ca3af;text-align:center}
+  /* sticky first 4 columns */
+  .c1,.c2,.c3,.c4{position:sticky;left:0;z-index:2;background:#fff}
+  thead .c1, thead .c2, thead .c3, thead .c4{background:var(--header)}
+  .c2{left:var(--sticky1)}
+  .c3{left:calc(var(--sticky1) + var(--sticky2))}
+  .c4{left:calc(var(--sticky1) + var(--sticky2) + var(--sticky3))}
+  .section{margin-top:8px}
+  .controls{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Weekly Active vs Dormant — District → Mandal → School → Language</h1>
+
+  <div class="controls">
+    <label for="districtSelect">District:</label>
+    <select id="districtSelect"></select>
+    <button id="dl-en" class="btn">Download EN &lt;20% Active</button>
+    <button id="dl-te" class="btn">Download TE &lt;20% Active</button>
+  </div>
+
+  <div class="section">
+    <h2>English (en)</h2>
+    <div class="table-wrap"><table id="table-en"></table></div>
+  </div>
+
+  <div class="section">
+    <h2>Telugu (te)</h2>
+    <div class="table-wrap"><table id="table-te"></table></div>
+  </div>
+</div>
+
+<script>
+(async function(){
+
+  const tableAll = await d3.csv("school_week_table_data.csv", d3.autoType);
+
+  // Helper: detect week columns robustly (handles X2025.06.15, 2025-06-15, etc.)
+  function getWeekKeys(obj){
+    return Object.keys(obj)
+      .filter(k => /^X?\d{4}[-.]\d{2}[-.]\d{2}$/.test(k))
+      .sort((a,b)=> {
+        const ra = a.replace(/^X/,'').replace(/\./g,'-');
+        const rb = b.replace(/^X/,'').replace(/\./g,'-');
+        return d3.ascending(ra, rb);
+      });
+  }
+  function formatWeekLabel(key){
+    const raw = key.replace(/^X/,'').replace(/\./g,'-'); // "2025-06-15"
+    const d = new Date(raw);
+    return d3.timeFormat("%d/%m")(d); // "15/06"
+  }
+  function titleWeek(key){
+    return key.replace(/^X/,'').replace(/\./g,'-'); // tooltip as full ISO date
+  }
+
+  // District dropdown (single-select, no "All")
+  const districts = Array.from(new Set(tableAll.map(d=>d["District.Name"]))).sort();
+  const sel = d3.select("#districtSelect");
+  sel.selectAll("option").data(districts).enter().append("option")
+    .text(d=>d).attr("value",d=>d);
+  sel.on("change", updateTables);
+
+  // initial
+  sel.property("value", districts[0]);
+  updateTables();
+
+  // Download helpers (compact CSV)
+  function downloadCSV(data, filename) {
+    if (!data.length) { alert("No rows to download"); return; }
+    const header = Object.keys(data[0]).join(",");
+    const rows = data.map(r => Object.values(r)
+      .map(x => (x===null||x===undefined) ? "" : String(x).replace(/"/g,'""'))
+      .map(x => /,|\n|"/.test(x) ? `"${x}"` : x)
+      .join(","));
+    const csv = [header, ...rows].join("\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url  = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = filename;
+    document.body.appendChild(a); a.click();
+    document.body.removeChild(a); URL.revokeObjectURL(url);
+  }
+
+  document.getElementById("dl-en").onclick = function(){
+    const dist = sel.property("value");
+    const rows = tableAll
+      .filter(d => d["District.Name"]===dist && d.Language==="en" && ((d.Total_Active_Pct||0) < 0.20))
+      .map(d => ({
+        "District": d["District.Name"],
+        "Mandal": d["Mandal.Name"],
+        "School": d["School.Name"],
+        "Language": d.Language,
+        "Total_Active": d.Total_Active || 0,
+        "Active_Percent": ((d.Total_Active_Pct||0)*100).toFixed(0) + "%"
+      }));
+    if(rows.length===0){ alert("No EN schools <20%"); return; }
+    downloadCSV(rows, dist+"_EN_low_active.csv");
+  };
+
+  document.getElementById("dl-te").onclick = function(){
+    const dist = sel.property("value");
+    const rows = tableAll
+      .filter(d => d["District.Name"]===dist && d.Language==="te" && ((d.Total_Active_Pct||0) < 0.20))
+      .map(d => ({
+        "District": d["District.Name"],
+        "Mandal": d["Mandal.Name"],
+        "School": d["School.Name"],
+        "Language": d.Language,
+        "Total_Active": d.Total_Active || 0,
+        "Active_Percent": ((d.Total_Active_Pct||0)*100).toFixed(0) + "%"
+      }));
+    if(rows.length===0){ alert("No TE schools <20%"); return; }
+    downloadCSV(rows, dist+"_TE_low_active.csv");
+  };
+
+  function updateTables(){
+    const dist = sel.property("value");
+    render("en", tableAll.filter(d=>d["District.Name"]===dist && d.Language==="en"));
+    render("te", tableAll.filter(d=>d["District.Name"]===dist && d.Language==="te"));
+  }
+
+  // Render a language-specific table
+  function render(lang, table){
+    const id = `#table-${lang}`;
+    const container = d3.select(id);
+    container.html("");
+
+    // If no rows, show header only
+    if(table.length === 0){
+      const thead = container.append("thead").append("tr");
+      ["District","Mandal","School","Language","(no weeks)","Total Active","Active %"]
+        .forEach(t => thead.append("th").text(t));
+      return;
+    }
+
+    // Detect week columns from CSV keys
+    const weekKeys = getWeekKeys(table[0]);
+
+    // Default sort: Total Active DESC
+    table = table.slice().sort((a,b)=> (b.Total_Active||0) - (a.Total_Active||0));
+
+    // Build header
+    const thead = container.append("thead").append("tr");
+    const fixed = ["District.Name","Mandal.Name","School.Name","Language"];
+    const fixedCls=["c1","c2","c3","c4"];
+    fixed.forEach((k,i)=> thead.append("th").attr("class",fixedCls[i]).text(k.replace(".Name","")));
+
+    // Week headers: dd/mm, rotated vertical, with tooltip as ISO date
+    weekKeys.forEach(wk=>{
+      thead.append("th")
+        .attr("class","week-col")
+        .attr("title", titleWeek(wk))
+        .text( formatWeekLabel(wk) );
+    });
+
+    thead.append("th").text("Total Active");
+    thead.append("th").text("Active %");
+
+    // Body
+    const tbody = container.append("tbody");
+    const rows = tbody.selectAll("tr").data(table).enter().append("tr");
+
+    // Fixed cells
+    rows.selectAll("td.fix")
+      .data(d=>fixed.map((k,i)=>({v:d[k],c:fixedCls[i]})))
+      .enter().append("td").attr("class",d=>"fix "+d.c).text(d=>d.v);
+
+    // Week cells
+    rows.selectAll("td.w")
+      .data(d=>weekKeys.map(wk=>{
+        const v = d[wk];
+        return {v: (v===0 || v===1) ? v : null};
+      }))
+      .enter().append("td").attr("class","w")
+      .attr("data-v",d=>d.v!=null?d.v:null)
+      .classed("na",d=>d.v==null)
+      .text(d=>d.v==null?"":d.v);
+
+    // Totals
+    rows.append("td").text(d=>d.Total_Active||0);
+    rows.append("td").text(d=> ((d.Total_Active_Pct||0)*100).toFixed(0)+"%");
+  }
+
+})();
+</script>
+</body>
+</html>
